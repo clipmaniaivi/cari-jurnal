@@ -1,0 +1,392 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""nilai_isi.py - nilai kemiripan artikel dengan tema memakai ISI terbitan (berjenjang).
+
+Pemakaian:
+  python nilai_isi.py --file "D:/DATA 2026/PENELITIAN S2/cari-jurnal-xxx.xlsx" \
+      --tema-id "digitalisasi arsip daerah" \
+      --tema-en "archive digitization local government records management" \
+      [--keluaran "file-baru.xlsx"] [--maks 100] [--urut]
+
+Alur penilaian tiap artikel (berjenjang, berhenti di tahap pertama yang berhasil):
+  4 = Isi Penuh   : PDF open access, seluruh isi (daftar pustaka dibuang)
+  3 = Bab Hasil   : hanya bagian hasil / pembahasan / kesimpulan dari PDF
+  2 = Abstrak     : abstrak utuh dari OpenAlex (cadangan: kolom Abstrak di Excel)
+  1 = Judul+Topik : judul + topik & kata kunci OpenAlex
+
+Yang ditambah ke Excel: kolom "Skor Isi (%)" dan "Dasar Penilaian".
+Tidak memakai credit FreePi: data dari API gratis, teks diolah sendiri oleh skrip.
+"""
+import argparse
+import concurrent.futures as cf
+import hashlib
+import io
+import json
+import os
+import re
+import ssl
+import sys
+import urllib.parse
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import sumber as S          # noqa: E402  (kunci OpenAlex + pembaca JSON)
+
+CACHE = os.path.abspath(os.path.join(HERE, "..", "cache-teks"))
+UA = "cari-jurnal-skill/1.0 (nilai-isi)"
+TIMEOUT = 20
+MAKS_MB = 10
+
+try:
+    import certifi
+    CTX = ssl.create_default_context(cafile=certifi.where())
+except Exception:
+    CTX = ssl.create_default_context()
+
+
+# ------------------------------------------------------------------ cache
+def _fname(kunci):
+    return hashlib.md5(kunci.encode("utf-8", "replace")).hexdigest()
+
+
+def _baca(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _tulis(path, data):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ metadata OpenAlex
+def meta_artikel(judul, doi):
+    """Ambil URL PDF, topik/kata kunci, dan abstrak utuh dari OpenAlex."""
+    kunci = (doi or "") + "|" + (judul or "")[:120]
+    path = os.path.join(CACHE, "meta-%s.json" % _fname(kunci))
+    d = _baca(path)
+    if isinstance(d, dict):
+        return d
+    hasil = {"pdf": [], "istilah": [], "abstrak": ""}
+    url = ""
+    if doi:
+        url = "https://api.openalex.org/works/doi:" + urllib.parse.quote(doi, safe="")
+    elif judul:
+        url = "https://api.openalex.org/works?" + urllib.parse.urlencode(
+            {"search": judul, "per_page": 1})
+    w = {}
+    if url:
+        try:
+            d = json.loads(S.get(url, tries=2) or "{}")
+        except Exception:
+            d = {}
+        w = d if d.get("id") else ((d.get("results") or [{}])[0] if d.get("results") else {})
+    for loc in ([w.get("best_oa_location") or {}] + list(w.get("locations") or [])):
+        u = (loc or {}).get("pdf_url") or ""
+        if u and u not in hasil["pdf"]:
+            hasil["pdf"].append(u)
+    for daftar in ("topics", "keywords", "concepts"):
+        for t in (w.get(daftar) or []):
+            nm = (t.get("display_name") or "").strip()
+            if nm:
+                hasil["istilah"].append(nm)
+    inv = w.get("abstract_inverted_index")
+    if inv:
+        try:
+            hasil["abstrak"] = S.abstract_dari_inverted(inv)
+        except Exception:
+            hasil["abstrak"] = ""
+    _tulis(path, hasil)
+    return hasil
+
+
+# ------------------------------------------------------------------ teks PDF
+def _ekstrak(blob):
+    teks = ""
+    try:
+        import pymupdf
+        doc = pymupdf.open(stream=blob, filetype="pdf")
+        teks = "\n".join(p.get_text() for p in doc)
+        doc.close()
+    except Exception:
+        try:
+            from pypdf import PdfReader
+            r = PdfReader(io.BytesIO(blob))
+            teks = "\n".join((p.extract_text() or "") for p in r.pages)
+        except Exception:
+            return ""
+    return re.sub(r"[ \t]+", " ", teks or "")
+
+
+def teks_dari_pdf(url):
+    path = os.path.join(CACHE, "pdf-%s.json" % _fname(url))
+    d = _baca(path)
+    if isinstance(d, dict):
+        return d.get("teks", "")
+    teks = ""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                                   "Accept": "application/pdf,*/*"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=CTX) as r:
+            blob = r.read(MAKS_MB * 1024 * 1024 + 1)
+        if 0 < len(blob) <= MAKS_MB * 1024 * 1024:
+            teks = _ekstrak(blob)
+    except Exception:
+        teks = ""
+    _tulis(path, {"teks": teks})
+    return teks
+
+
+RE_PUSTAKA = re.compile(
+    r"\n\s*(?:daftar\s+pustaka|daftar\s+referensi|referensi|rujukan|references|bibliography)\b",
+    re.I)
+RE_HASIL = re.compile(
+    r"(?:^|\n)\s*(?:\d+(?:\.\d+)*\.?\s*)?"
+    r"(?:hasil(?:\s+penelitian)?(?:\s+dan\s+pembahasan)?|pembahasan|diskusi|"
+    r"results?(?:\s+and\s+discussions?)?|discussion|conclusions?|kesimpulan|simpulan)\b",
+    re.I)
+
+
+def buang_pustaka(teks):
+    m = RE_PUSTAKA.search(teks)
+    return teks[:m.start()] if (m and m.start() > 1500) else teks
+
+
+def ambil_bab_hasil(teks):
+    m = RE_HASIL.search(teks)
+    if not m:
+        return ""
+    return teks[m.start():]
+
+
+# ------------------------------------------------------------------ skor kemiripan
+STOP_ID = set(S.STOP) | {
+    "serta", "oleh", "sebagai", "adalah", "itu", "ini", "tidak", "apa", "bagaimana",
+    "kasus", "implementasi", "penerapan", "upaya", "strategi", "melalui", "berbasis",
+    "serta", "secara", "dapat", "akan", "atau", "juga", "telah", "sudah", "lebih",
+}
+STOP_EN = {
+    "the", "of", "and", "in", "on", "for", "a", "an", "to", "with", "using", "study",
+    "analysis", "research", "based", "case", "their", "its", "by", "at", "from", "as",
+    "is", "are", "be", "toward", "towards", "this", "that", "into", "under", "among",
+}
+
+
+def bobot_hitung(tema_id, tema_en, padanan=""):
+    kata, frasa = [], []
+    for teks in (tema_id, tema_en):
+        bersih = (teks or "").strip().lower()
+        if not bersih:
+            continue
+        frasa.append(bersih)
+        for w in re.findall(r"[a-z]+", bersih):
+            if len(w) < 3 or w in STOP_ID or w in STOP_EN:
+                continue
+            kata.append(w)
+    for pasangan in (padanan or "").split(";"):
+        if ":" not in pasangan:
+            continue
+        for w in re.findall(r"[a-z]+", pasangan.split(":", 1)[1].lower()):
+            if len(w) >= 3 and w not in STOP_ID and w not in STOP_EN:
+                kata.append(w)
+    return list(dict.fromkeys(kata)), frasa
+
+
+def nilai_teks(teks, kata, frasa):
+    """Skor 0-100: sebaran kata tema di dalam teks + bonus kalau frasa tema muncul utuh."""
+    if not teks or not kata:
+        return 0
+    t = teks.lower()
+    jumlah = 0.0
+    for w in kata:
+        tf = len(re.findall(r"\b" + re.escape(w), t))
+        jumlah += (1 - 0.6 ** tf) if tf else 0.0      # 1x muncul = 0.40, 3x = 0.78, 5x = 0.92
+    cakupan = jumlah / len(kata)
+    kena_frasa = 1.0 if any(f in t for f in frasa) else 0.0
+    return int(round(100 * (0.75 * cakupan + 0.25 * kena_frasa)))
+
+
+def tetapkan(row, kata, frasa, min_isi=2000):
+    """Jalankan alur berjenjang 4 -> 3 -> 2 -> 1; kembalikan (skor, dasar penilaian)."""
+    for u in (row.get("_pdf") or [])[:3]:
+        teks = teks_dari_pdf(u)
+        if not teks:
+            continue
+        isi = buang_pustaka(teks)
+        if len(isi) >= min_isi:
+            return nilai_teks(isi, kata, frasa), "Isi Penuh"
+        bab = ambil_bab_hasil(isi)
+        if len(bab) >= 400:
+            return nilai_teks(bab, kata, frasa), "Bab Hasil"
+    abstrak = row.get("_abstrak") or ""
+    if len(abstrak) >= 100:
+        return nilai_teks(abstrak, kata, frasa), "Abstrak"
+    ringkas = (row.get("Judul") or "") + " " + " ".join(row.get("_istilah") or [])
+    return nilai_teks(ringkas, kata, frasa), "Judul+Topik"
+
+
+# ------------------------------------------------------------------ Excel
+def cari_tabel(ws):
+    for r in range(1, 13):
+        for c in range(1, 20):
+            if ws.cell(row=r, column=c).value == "No":
+                kolom = {}
+                for cc in range(1, 26):
+                    h = ws.cell(row=r, column=cc).value
+                    if h:
+                        kolom[str(h).strip()] = cc
+                return r, kolom
+    return None
+
+
+def ambil_baris(ws, r0, ncol, baris):
+    """Simpan isi + gaya tiap baris supaya bisa diurutkan ulang utuh."""
+    out = []
+    for r in baris:
+        satu = []
+        for c in range(1, ncol + 1):
+            cell = ws.cell(row=r, column=c)
+            warna = None
+            try:
+                if cell.fill and cell.fill.fill_type == "solid":
+                    warna = cell.fill.fgColor.rgb
+            except Exception:
+                warna = None
+            fc = None
+            try:
+                fc = cell.font.color.rgb if cell.font.color else None
+            except Exception:
+                fc = None
+            satu.append({"v": cell.value, "fill": warna, "fc": fc,
+                         "bold": bool(cell.font.bold),
+                         "link": cell.hyperlink.target if cell.hyperlink else None,
+                         "wrap": bool(cell.alignment.wrap_text),
+                         "h": cell.alignment.horizontal})
+        out.append(satu)
+    return out
+
+
+def tulis_baris(ws, r0, rows):
+    from openpyxl.styles import Alignment, Font, PatternFill
+    for i, satu in enumerate(rows):
+        r = r0 + 1 + i
+        for c, data in enumerate(satu, start=1):
+            cell = ws.cell(row=r, column=c, value=data["v"])
+            if data.get("fill"):
+                cell.fill = PatternFill("solid", fgColor=str(data["fill"])[-6:])
+            if data.get("fc") and str(data["fc"])[-6:] != "000000":
+                cell.font = Font(color=str(data["fc"])[-6:], bold=data.get("bold", False))
+            elif data.get("bold"):
+                cell.font = Font(bold=True)
+            if data.get("link"):
+                cell.hyperlink = data["link"]
+            cell.alignment = Alignment(vertical="top", wrap_text=data.get("wrap", False),
+                                       horizontal=data.get("h") or "general")
+
+
+WARNA_DASAR = {"Isi Penuh": "C6EFCE", "Bab Hasil": "D9EAD3",
+               "Abstrak": "FFF2CC", "Judul+Topik": "EDEDED"}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--file", required=True, help="file Excel hasil cari-jurnal")
+    ap.add_argument("--tema-id", default="", help="tema/judul penelitian (Indonesia)")
+    ap.add_argument("--tema-en", default="", help="padanan Inggris tema (opsional)")
+    ap.add_argument("--keluaran", default="", help="simpan ke file lain (opsional)")
+    ap.add_argument("--maks", type=int, default=100, help="maks baris per lembar")
+    ap.add_argument("--urut", action="store_true", help="urut ulang: skor isi tertinggi dulu")
+    ap.add_argument("--padanan", default="",
+                    help='sinonim, mis. "arsip:record,records; digitalisasi:digitization"')
+    ap.add_argument("--tanpa-pdf", action="store_true", help="jangan unduh PDF (hanya abstrak)")
+    ap.add_argument("--min-isi", type=int, default=2000,
+                    help="panjang teks minimum supaya dianggap 'Isi Penuh' (bawaan 2000)")
+    a = ap.parse_args()
+    if not a.tema_id and not a.tema_en:
+        ap.error("isi --tema-id atau --tema-en")
+
+    from openpyxl import load_workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = load_workbook(a.file)
+    kata, frasa = bobot_hitung(a.tema_id, a.tema_en, a.padanan)
+    print("Kata kunci penilaian (%d): %s" % (len(kata), ", ".join(kata)))
+    for ws in list(wb.worksheets):
+        info = cari_tabel(ws)
+        if not info or "Judul" not in info[1]:
+            continue
+        r0, kolom = info
+        ncol = max(kolom.values())
+        baris = list(range(r0 + 1, min(ws.max_row, r0 + a.maks) + 1))
+        data = []
+        for r in baris:
+            data.append({
+                "r": r,
+                "Judul": ws.cell(row=r, column=kolom["Judul"]).value or "",
+                "DOI": str(ws.cell(row=r, column=kolom["DOI"]).value or "").strip()
+                if "DOI" in kolom else "",
+                "abstrak_excel": (ws.cell(row=r, column=kolom["Abstrak"]).value or "")
+                if "Abstrak" in kolom else "",
+            })
+        print("\nLembar '%s': menilai %d artikel ..." % (ws.title, len(data)))
+        if a.tanpa_pdf:
+            metas = [{"pdf": [], "istilah": [], "abstrak": ""} for _ in data]
+        else:
+            with cf.ThreadPoolExecutor(max_workers=6) as ex:
+                metas = list(ex.map(lambda d: meta_artikel(d["Judul"], d["DOI"]), data))
+        for d, m in zip(data, metas):
+            d["_pdf"] = m.get("pdf") or []
+            d["_istilah"] = m.get("istilah") or []
+            d["_abstrak"] = m.get("abstrak") or d["abstrak_excel"] or ""
+        with cf.ThreadPoolExecutor(max_workers=6) as ex:
+            hasil = list(ex.map(lambda d: tetapkan(d, kata, frasa, a.min_isi), data))
+
+        c_skor = (kolom.get("Skor Isi (%)") or ncol + 1)
+        c_dasar = (kolom.get("Dasar Penilaian") or c_skor + 1)
+        for c, nama in ((c_skor, "Skor Isi (%)"), (c_dasar, "Dasar Penilaian")):
+            cell = ws.cell(row=r0, column=c, value=nama)
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="1F4E79")
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        hitung = {}
+        for d, (skor, dasar) in zip(data, hasil):
+            c1 = ws.cell(row=d["r"], column=c_skor, value=skor)
+            c1.alignment = Alignment(horizontal="center", vertical="top")
+            c2 = ws.cell(row=d["r"], column=c_dasar, value=dasar)
+            c2.alignment = Alignment(horizontal="center", vertical="top")
+            c2.fill = PatternFill("solid", fgColor=WARNA_DASAR.get(dasar, "EDEDED"))
+            hitung[dasar] = hitung.get(dasar, 0) + 1
+        ws.column_dimensions[get_column_letter(c_skor)].width = 12
+        ws.column_dimensions[get_column_letter(c_dasar)].width = 16
+        for k, v in sorted(hitung.items()):
+            print("    %-12s : %d" % (k, v))
+
+        if a.urut and len(data) > 1:
+            ncol2 = max(ncol, c_dasar)
+            semua = ambil_baris(ws, r0, ncol2, baris)
+            pasangan = sorted(zip(semua, hasil), key=lambda x: -x[1][0])
+            tulis_baris(ws, r0, [p[0] for p in pasangan])
+            if "No" in kolom:
+                for i in range(len(baris)):
+                    cell = ws.cell(row=r0 + 1 + i, column=kolom["No"], value=i + 1)
+                    cell.alignment = Alignment(horizontal="center", vertical="top")
+            print("    urutan diubah: Skor Isi tertinggi dulu")
+
+    tujuan = a.keluaran or a.file
+    wb.save(tujuan)
+    print("\nSelesai. File: %s" % tujuan)
+    print("Cara baca 'Dasar Penilaian': Isi Penuh (paling dipercaya) > Bab Hasil >"
+          " Abstrak > Judul+Topik (paling lemah).")
+
+
+if __name__ == "__main__":
+    main()

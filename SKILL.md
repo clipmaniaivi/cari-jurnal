@@ -94,7 +94,7 @@ Pakai **`cari_gabungan.py`** -> satu file Excel berisi lembar **Nasional** + lem
 daripada 2 file terpisah).
 
 ```bash
-python scripts/cari_gabungan.py" \
+PYTHONIOENCODING=utf-8 python "C:/Users/IdeaPad/.free-pi/agent/skills/cari-jurnal/scripts/cari_gabungan.py" \
   --tema-id "digitalisasi arsip daerah" \
   --tema-en "archive digitization local government records management" \
   --dari 2016 --sampai 2026 --jumlah 100 \
@@ -109,7 +109,7 @@ python scripts/cari_gabungan.py" \
 ### Kalau hanya satu bahasa
 
 ```bash
-python scripts/cari_jurnal.py" \
+PYTHONIOENCODING=utf-8 python "C:/Users/IdeaPad/.free-pi/agent/skills/cari-jurnal/scripts/cari_jurnal.py" \
   --tema "TEMA ATAU JUDUL" --dari 2016 --sampai 2026 --bahasa id \
   --keluaran "D:/DATA 2026/PENELITIAN S2/cari-jurnal-<singkat-tema>.xlsx"
 ```
@@ -162,7 +162,7 @@ abstrak; skor = nilai didapat / nilai maksimal x 100. Jadi 100 = semua kata kunc
 Setelah Excel jadi, jalankan pemeriksa tautan (butuh 1–2 menit untuk 100 baris):
 
 ```bash
-python scripts/cek_tautan.py" \
+PYTHONIOENCODING=utf-8 python "C:/Users/IdeaPad/.free-pi/agent/skills/cari-jurnal/scripts/cek_tautan.py" \
   --file "D:/DATA 2026/PENELITIAN S2/cari-jurnal-xxx.xlsx"
 ```
 
@@ -180,6 +180,45 @@ Jangan klaim tautan bisa dibuka sebelum pemeriksaan ini dilewati.
 Tautan dibuat berlapis di sumbernya: DOI -> URL halaman/PDF OpenAlex (best_oa_location,
 locations) -> Google Scholar. Artikel Indonesia sering tanpa DOI, jadi lapis kedua itu penting
 (pada uji: 41 baris tanpa link turun jadi 0).
+
+## Penilaian kemiripan berbasis ISI (dianjurkan, jalankan sesudah cek tautan)
+
+Skor kolom *Skor (%)* dari `cari_gabungan.py` hanya mencocokkan **kata kunci di judul/abstrak**.
+Judul sering tidak mewakili isi, jadi ada penilai kedua yang membaca **isi terbitan**:
+
+```bash
+PYTHONIOENCODING=utf-8 python "C:/Users/IdeaPad/.free-pi/agent/skills/cari-jurnal/scripts/nilai_isi.py" \
+  --file "D:/DATA 2026/PENELITIAN S2/cari-jurnal-xxx.xlsx" \
+  --tema-id "digitalisasi arsip daerah" \
+  --tema-en "archive digitization local government records management" \
+  --maks 100
+```
+
+- `--tema-id` / `--tema-en` : **wajib sama dengan tema saat pencarian** (kata kuncinya diturunkan dari sini).
+- `--keluaran` : file tujuan (bawaan: menimpa file `--file`).
+- `--maks` : batasi jumlah baris yang dinilai per lembar (untuk uji cepat, mis. 6).
+- `--urut` : urutkan ulang tiap lembar memakai Skor Isi.
+
+Berjenjang, berhenti di tahap pertama yang berhasil:
+
+| Tahap | Dasar Penilaian | Yang dibaca |
+|---|---|---|
+| 4 | `Isi Penuh` | PDF *open access*, seluruh isi (daftar pustaka dibuang) |
+| 3 | `Bab Hasil` | hanya bagian hasil / pembahasan / kesimpulan dari PDF |
+| 2 | `Abstrak` | abstrak utuh dari OpenAlex (cadangan: kolom Abstrak di Excel) |
+| 1 | `Judul+Topik` | judul + topik & kata kunci OpenAlex |
+
+Yang ditambahkan ke Excel: 2 kolom di kanan — **Skor Isi (%)** dan **Dasar Penilaian**
+(warna: hijau = Isi Penuh, kuning = Abstrak, abu = Judul+Topik).
+
+Catatan penting:
+
+- **Tidak makan credit FreePi**: API gratis, unduh PDF, dan hitung TF-IDF semuanya di skrip.
+- Waktu ±2–10 menit untuk 100 artikel; teks PDF disimpan di `skills/cari-jurnal/cache-teks/`
+  sehingga menjalankan ulang tidak perlu mengunduh lagi (aman dihapus kapan saja).
+- Hanya ±30–50% artikel punya PDF terbuka; jurnal Indonesia sering tidak → berhenti di abstrak,
+  dan itu normal. Batas per artikel: maks 10 MB, 20 detik.
+- Laporkan ke pengguna: berapa `Isi Penuh`, berapa `Abstrak`, dan sebutkan skor tertinggi.
 
 ## Setelah selesai
 
