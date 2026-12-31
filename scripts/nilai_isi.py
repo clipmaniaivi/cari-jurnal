@@ -126,23 +126,53 @@ def _ekstrak(blob):
     return re.sub(r"[ \t]+", " ", teks or "")
 
 
-def teks_dari_pdf(url):
-    path = os.path.join(CACHE, "pdf-%s.json" % _fname(url))
-    d = _baca(path)
-    if isinstance(d, dict):
-        return d.get("teks", "")
-    teks = ""
+def blob_dari_url(url):
+    """Unduh berkas mentah; kembalikan bytes PDF (kosong kalau bukan PDF / gagal).
+
+    Berkas asli disimpan di cache (`raw-*.pdf`) supaya tidak diunduh dua kali.
+    """
+    path = os.path.join(CACHE, "raw-%s.pdf" % _fname(url))
+    if os.path.exists(path):
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except Exception:
+            pass
+    blob = b""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                    "Accept": "application/pdf,*/*"})
         with urllib.request.urlopen(req, timeout=TIMEOUT, context=CTX) as r:
             blob = r.read(MAKS_MB * 1024 * 1024 + 1)
-        if 0 < len(blob) <= MAKS_MB * 1024 * 1024:
-            teks = _ekstrak(blob)
     except Exception:
-        teks = ""
+        blob = b""
+    if not (0 < len(blob) <= MAKS_MB * 1024 * 1024) or b"%PDF" not in blob[:1024]:
+        return b""
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(blob)
+    except Exception:
+        pass
+    return blob
+
+
+def teks_dari_pdf(url):
+    path = os.path.join(CACHE, "pdf-%s.json" % _fname(url))
+    d = _baca(path)
+    if isinstance(d, dict):
+        return d.get("teks", "")
+    blob = blob_dari_url(url)
+    teks = _ekstrak(blob) if blob else ""
     _tulis(path, {"teks": teks})
     return teks
+
+
+def nama_aman(teks, maks=70):
+    """Bersihkan judul supaya aman dipakai sebagai nama berkas/folder."""
+    t = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", teks or "")
+    t = re.sub(r"\s+", " ", t).strip(" .")
+    return (t[:maks].strip(" .") or "tanpa-judul")
 
 
 # ---------------------------------------------------- jalur tambahan (artikel teratas)
@@ -440,6 +470,9 @@ def main():
     ap.add_argument("--atas", type=int, default=5,
                     help="N artikel teratas tiap lembar dicari teks penuhnya lewat "
                          "semua jalur (Unpaywall/S2/arXiv/halaman). 0 = matikan")
+    ap.add_argument("--simpan-pdf", nargs="?", const="AUTO", default="",
+                    help="folder tujuan berkas PDF artikel teratas; tanpa nilai = "
+                         "folder 'Teks-Penuh' di samping file Excel")
     a = ap.parse_args()
     if not a.tema_id and not a.tema_en:
         ap.error("isi --tema-id atau --tema-en")
@@ -451,6 +484,10 @@ def main():
     wb = load_workbook(a.file)
     kata, frasa = bobot_hitung(a.tema_id, a.tema_en, a.padanan)
     print("Kata kunci penilaian (%d): %s" % (len(kata), ", ".join(kata)))
+    if a.simpan_pdf == "AUTO":
+        a.simpan_pdf = os.path.join(
+            os.path.dirname(os.path.abspath(a.keluaran or a.file)), "Teks-Penuh")
+
     for ws in list(wb.worksheets):
         info = cari_tabel(ws)
         if not info or "Judul" not in info[1]:
@@ -523,6 +560,31 @@ def main():
         ws.column_dimensions[get_column_letter(c_skor)].width = 12
         ws.column_dimensions[get_column_letter(c_dasar)].width = 18
         ws.column_dimensions[get_column_letter(c_teks)].width = 45
+
+        if a.simpan_pdf and not a.tanpa_pdf:
+            folder = os.path.join(a.simpan_pdf, nama_aman(ws.title, 40))
+            try:
+                os.makedirs(folder, exist_ok=True)
+            except Exception as e:
+                print("    ! folder PDF gagal dibuat: %s" % e)
+                folder = ""
+            simpan = 0
+            for urut, (d, (skor, dasar, sumber)) in enumerate(zip(data, hasil), start=1):
+                if not folder or urut > max(0, a.atas) or not sumber:
+                    continue
+                blob = blob_dari_url(sumber)
+                if not blob:
+                    continue
+                berkas = os.path.join(
+                    folder, "%02d - %s.pdf" % (urut, nama_aman(d["Judul"])))
+                try:
+                    with open(berkas, "wb") as f:
+                        f.write(blob)
+                    simpan += 1
+                except Exception as e:
+                    print("    ! gagal menulis %s: %s" % (berkas, e))
+            if folder:
+                print("    PDF disimpan: %d berkas -> %s" % (simpan, folder))
         for k, v in sorted(hitung.items()):
             print("    %-12s : %d" % (k, v))
 
@@ -544,6 +606,8 @@ def main():
           " Abstrak > Judul+Topik (paling lemah).")
     print("'Tak Ada Teks Penuh' = artikel teratas yang tidak punya versi terbuka;"
           " skornya dari abstrak, link halaman ada di kolom 'Link Teks Penuh'.")
+    if a.simpan_pdf:
+        print("Berkas PDF artikel teratas ada di: %s" % a.simpan_pdf)
 
 
 if __name__ == "__main__":

@@ -200,6 +200,10 @@ PYTHONIOENCODING=utf-8 python "C:/Users/IdeaPad/.free-pi/agent/skills/cari-jurna
 - `--urut` : urutkan ulang tiap lembar memakai Skor Isi.
 - `--atas N` : **N artikel teratas tiap lembar dicari teks penuhnya lewat semua jalur**
   (bawaan **5**; `0` = matikan). Pakai ini supaya artikel paling relevan hampir pasti dapat isi penuh.
+- `--simpan-pdf [FOLDER]` : **simpan berkas .pdf asli artikel teratas** (N = `--atas`).
+  Tanpa nilai → folder `Teks-Penuh\Nasional` dan `Teks-Penuh\Internasional` di samping file Excel.
+  Nama berkas: `01 - Judul.pdf`, `03 - Judul.pdf`, dst. Yang tidak punya PDF (hanya HTML atau
+  berbayar) tidak tersimpan — lihat kolom *Link Teks Penuh*.
 
 Berjenjang, berhenti di tahap pertama yang berhasil:
 
@@ -232,6 +236,21 @@ menempuh **semua jalur** (bukan cuma OpenAlex):
 Kalau setelah semua jalur tetap tidak ada versi terbuka, baris itu ditandai
 **`Tak Ada Teks Penuh`** (skornya dari abstrak) dan kolom *Link Teks Penuh* diisi
 halaman artikelnya supaya bisa dibuka / diunduh manual.
+
+### Menyimpan PDF-nya (`--simpan-pdf`)
+
+Kalau pengguna minta "5 teratas diunduh jadi PDF", tambahkan `--simpan-pdf`:
+
+```bash
+... nilai_isi.py --file "...xlsx" --tema-id "..." --tema-en "..." \
+    --simpan-pdf "D:/DATA 2026/PENELITIAN S2/PDF-<tema>"
+```
+
+- Berkas diunduh dari URL yang benar-benar dipakai menilai (kolom *Link Teks Penuh*),
+  jadi PDF-nya persis artikel yang dinilai.
+- Hanya berkas berawalan `%PDF` yang disimpan (halaman HTML/landing tidak ikut).
+- Berkas asli juga di-cache di `cache-teks/raw-*.pdf` → menjalankan ulang tidak mengunduh lagi.
+- Laporkan ke pengguna: berapa PDF tersimpan, di folder mana, dan baris mana yang tidak dapat PDF.
 
 Berkas `email-unpaywall.txt` (satu baris email, sudah dibuat) dipakai Unpaywall;
 boleh juga lewat env `UNPAYWALL_EMAIL`. Tanpa email yang sah, Unpaywall menolak (422)
