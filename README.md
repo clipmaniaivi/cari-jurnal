@@ -33,6 +33,9 @@ Fitur penting:
   dan Link Alternatif (Google Scholar).
 - **`cari_gabungan.py`**: satu file Excel berisi lembar **Nasional** + **Internasional**
   + lembar **Cara Baca**.
+- **`nilai_isi.py`**: menilai kemiripan berdasarkan **isi artikel** (bukan cuma kata kunci
+  judul), menambah kolom *Skor Isi (%)*, *Dasar Penilaian*, dan *Link Teks Penuh*.
+- **`--simpan-pdf`**: mengunduh **berkas PDF asli** artikel teratas ke satu folder.
 
 ## Cara pakai
 
@@ -56,6 +59,25 @@ Periksa semua tautan setelahnya:
 python scripts/cek_tautan.py --file hasil-gabungan.xlsx
 ```
 
+Nilai kemiripan dari isi artikel (dijalankan sesudah `cek_tautan.py`):
+
+```bash
+python scripts/nilai_isi.py --file hasil-gabungan.xlsx \
+    --tema-id "digitalisasi arsip" --tema-en "archive digitization" \
+    --atas 5 --simpan-pdf "PDF-hasil"
+```
+
+- `--atas N` (bawaan 5): N artikel teratas **tiap lembar** dicari teks penuhnya lewat
+  semua jalur (OpenAlex, Unpaywall, Semantic Scholar, arXiv, halaman artikel, HTML,
+  OpenAIRE repositori, CORE bila ada kunci).
+- `--simpan-pdf [FOLDER]`: simpan PDF asli baris teratas ke `FOLDER/Nasional/01 - Judul.pdf`.
+  Tanpa nilai → folder `Teks-Penuh` di samping file Excel.
+- `--maks N`: batasi jumlah baris yang dinilai; `--urut`: urutkan ulang hasil.
+
+Jenjang *Dasar Penilaian*: `Isi Penuh` > `Bab Hasil` > `Abstrak` > `Judul+Topik`.
+Artikel teratas yang tidak punya versi terbuka ditandai `Tak Ada Teks Penuh`
+(skornya dari abstrak, link halamannya diisi di kolom *Link Teks Penuh*).
+
 Opsi yang sering dipakai:
 
 | Opsi | Arti |
@@ -74,19 +96,28 @@ Opsi yang sering dipakai:
 
 Kunci **tidak boleh** ditulis di dalam kode. Simpan di salah satu tempat ini:
 
-1. Variabel lingkungan: `OPENALEX_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`
-2. Berkas di folder skill ini: `kunci-openalex.txt`, `kunci-s2.txt`
+1. Variabel lingkungan: `OPENALEX_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, `CORE_API_KEY`
+2. Berkas di folder skill ini: `kunci-openalex.txt`, `kunci-s2.txt`, `kunci-core.txt`
    (satu baris berisi kunci; baris berawalan `#` diabaikan)
 
 Berkas `kunci-*.txt` sudah masuk `.gitignore`, jadi aman dari unggahan.
-
 Tanpa kunci pun skrip tetap jalan — hanya lebih sering terkena batas laju.
+
+Untuk jalur Unpaywall, isi alamat email di `email-unpaywall.txt` (sudah masuk `.gitignore`).
+Jalur CORE hanya aktif bila `kunci-core.txt` terisi (daftar gratis di
+<https://core.ac.uk/services/api>); tanpa itu jalur CORE dilewati dan jalur lain tetap jalan.
 
 ## Catatan
 
 - Semantic Scholar sering membalas **429 Too Many Requests** (jatah berbagi semua
   pengguna tanpa kunci). Skrip melewatinya otomatis dan tetap memakai 5 sumber lain.
 - Garuda & Neliti memblokir permintaan otomatis, jadi tidak dipakai.
+- **Sci-Hub tidak dipakai**: menyalin artikel berbayar tanpa izin penerbit melanggar hak
+  cipta. Jalur yang dipakai hanya sumber resmi/terbuka; kalau teks penuh tidak tersedia,
+  artikel ditandai `Tak Ada Teks Penuh` beserta tautan halaman untuk dibuka manual
+  (atau diakses lewat perpustakaan/penulis).
+- Teks PDF/HTML yang sudah diunduh disimpan di `cache-teks/` (boleh dihapus, dibuat ulang
+  otomatis). Batas per artikel: 10 MB, 20 detik.
 - Python 3.10+ ; hanya butuh pustaka standar + `openpyxl` (dan `certifi` untuk arXiv).
 
 ## Lisensi
