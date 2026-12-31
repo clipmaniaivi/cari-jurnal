@@ -35,7 +35,9 @@ Fitur penting:
   + lembar **Cara Baca**.
 - **`nilai_isi.py`**: menilai kemiripan berdasarkan **isi artikel** (bukan cuma kata kunci
   judul), menambah kolom *Skor Isi (%)*, *Dasar Penilaian*, dan *Link Teks Penuh*.
-- **`--simpan-pdf`**: mengunduh **berkas PDF asli** artikel teratas ke satu folder.
+  **5 artikel teratas tiap lembar otomatis dicarikan teks penuhnya** (PDF atau HTML).
+- **`--simpan-pdf`**: berkas **PDF asli** 5 artikel teratas itu langsung diunduh ke
+  satu folder (`Nasional/01 - Judul.pdf`, `Internasional/01 - Judul.pdf`, dst.).
 
 ## Cara pakai
 
@@ -59,7 +61,7 @@ Periksa semua tautan setelahnya:
 python scripts/cek_tautan.py --file hasil-gabungan.xlsx
 ```
 
-Nilai kemiripan dari isi artikel (dijalankan sesudah `cek_tautan.py`):
+Nilai kemiripan dari isi artikel **+ unduh PDF 5 teratas** (dijalankan sesudah `cek_tautan.py`):
 
 ```bash
 python scripts/nilai_isi.py --file hasil-gabungan.xlsx \
@@ -67,12 +69,26 @@ python scripts/nilai_isi.py --file hasil-gabungan.xlsx \
     --atas 5 --simpan-pdf "PDF-hasil"
 ```
 
-- `--atas N` (bawaan 5): N artikel teratas **tiap lembar** dicari teks penuhnya lewat
-  semua jalur (OpenAlex, Unpaywall, Semantic Scholar, arXiv, halaman artikel, HTML,
-  OpenAIRE repositori, CORE bila ada kunci).
-- `--simpan-pdf [FOLDER]`: simpan PDF asli baris teratas ke `FOLDER/Nasional/01 - Judul.pdf`.
-  Tanpa nilai → folder `Teks-Penuh` di samping file Excel.
-- `--maks N`: batasi jumlah baris yang dinilai; `--urut`: urutkan ulang hasil.
+Sekali jalan, skrip ini mengerjakan sendiri tanpa langkah tambahan:
+
+1. **5 artikel teratas tiap lembar** (Nasional & Internasional) dicari teks penuhnya lewat
+   semua jalur: OpenAlex, Unpaywall, Semantic Scholar, arXiv, halaman artikel,
+   teks HTML, salinan repositori (OpenAIRE), dan CORE bila kuncinya ada.
+2. Teksnya dipakai menghitung *Skor Isi (%)*; kalau semua jalur gagal, ditandai
+   `Tak Ada Teks Penuh` dan tautan halamannya diisi.
+3. Dengan `--simpan-pdf`, **berkas .pdf aslinya diunduh** ke
+   `PDF-hasil/Nasional/01 - Judul.pdf` (hanya `--atas` baris teratas tiap lembar).
+
+| Opsi | Arti |
+|---|---|
+| `--atas N` | jumlah artikel teratas tiap lembar yang dicari teks penuhnya (bawaan **5**; `0` = matikan) |
+| `--simpan-pdf [FOLDER]` | simpan PDF asli baris teratas ke `FOLDER`; tanpa nilai → folder `Teks-Penuh` di samping file Excel |
+| `--maks N` | batasi jumlah baris yang dinilai (mis. 6 untuk uji cepat) |
+| `--urut` | urutkan ulang tiap lembar: Skor Isi tertinggi dulu |
+| `--tanpa-pdf` | jangan unduh PDF sama sekali (hanya abstrak) |
+
+> Tanpa `--simpan-pdf` skrip tetap bekerja — teksnya diambil untuk penilaian, tetapi
+> tidak disimpan sebagai berkas .pdf.
 
 Jenjang *Dasar Penilaian*: `Isi Penuh` > `Bab Hasil` > `Abstrak` > `Judul+Topik`.
 Artikel teratas yang tidak punya versi terbuka ditandai `Tak Ada Teks Penuh`
