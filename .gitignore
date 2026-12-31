@@ -1,0 +1,13 @@
+# JANGAN pernah unggah kunci API -- jatah harian Anda bisa dipakai orang lain
+kunci-*.txt
+*.key
+.env
+
+# Sampah cadangan & hasil kompilasi
+*.bak*
+__pycache__/
+*.pyc
+
+# Hasil pencarian (file Excel)
+*.xlsx
+*.xls
