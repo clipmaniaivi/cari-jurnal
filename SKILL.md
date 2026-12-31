@@ -231,7 +231,12 @@ menempuh **semua jalur** (bukan cuma OpenAlex):
 | 3 | **Semantic Scholar** `openAccessPdf` (+ arXiv dari `externalIds`) |
 | 4 | arXiv langsung dari DOI `10.48550/arXiv...` |
 | 5 | Buka halaman artikel → cari `<meta name="citation_pdf_url">` / tautan `.pdf` |
-| 6 | Teks **HTML** halaman artikel (kalau jurnalnya tanpa PDF) → `Isi Penuh (HTML)` |
+| 6 | Teks **HTML** halaman artikel → `Isi Penuh (HTML)` *hanya bila* halaman memuat
+  tanda metode + hasil + kesimpulan/pembahasan; kalau cuma abstrak → `Abstrak (halaman)` |
+| 7 | **CORE** `api.core.ac.uk` — teks penuh dari 300 juta repositori kampus
+  (perlu kunci API gratis di `kunci-core.txt`; tanpa kunci jalur ini dilewati) |
+| 8 | **OpenAIRE** — salinan artikel di repositori kampus (`hdl.handle.net/...`, dsb);
+  tanpa kunci API. Uji: DOI 10.1108/JD-06-2019-0112 → repo UC3M, PDF 74 ribu karakter |
 
 Kalau setelah semua jalur tetap tidak ada versi terbuka, baris itu ditandai
 **`Tak Ada Teks Penuh`** (skornya dari abstrak) dan kolom *Link Teks Penuh* diisi
@@ -255,6 +260,14 @@ Kalau pengguna minta "5 teratas diunduh jadi PDF", tambahkan `--simpan-pdf`:
 Berkas `email-unpaywall.txt` (satu baris email, sudah dibuat) dipakai Unpaywall;
 boleh juga lewat env `UNPAYWALL_EMAIL`. Tanpa email yang sah, Unpaywall menolak (422)
 dan jalur itu dilewati - jalur lain tetap jalan.
+
+Kunci API CORE (opsional, gratis, ±2 menit): daftar di https://core.ac.uk/services/api
+-> salin kuncinya ke `kunci-core.txt` (satu baris) atau env `CORE_API_KEY`.
+Selama belum ada, skrip mencetak keterangan "jalur CORE dilewati" dan jalur lain tetap jalan.
+
+**Yang TIDAK dipakai**: Sci-Hub (salinan tanpa izin penerbit = melanggar hak cipta, dan
+situsnya sering diblokir). Jalur sah yang bisa ditempuh pengguna: Perpusnas / perpustakaan
+kampus (akses langganan), minta PDF ke penulis, atau jurnal asalnya.
 
 Catatan penting:
 

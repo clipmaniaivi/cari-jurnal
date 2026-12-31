@@ -201,6 +201,89 @@ def _json(url):
         return {}
 
 
+def _kunci_api(nama_berkas, env):
+    """Kunci API (opsional) dari env atau berkas di folder skill."""
+    v = os.environ.get(env, "").strip()
+    if v:
+        return v
+    p = os.path.abspath(os.path.join(HERE, "..", nama_berkas))
+    try:
+        if os.path.exists(p):
+            for baris in open(p, encoding="utf-8"):
+                baris = baris.strip()
+                if baris and not baris.startswith("#"):
+                    return baris
+    except Exception:
+        pass
+    return ""
+
+
+def _core_cari(doi, judul):
+    """CORE (api.core.ac.uk) - teks penuh dari repositori kampus. Butuh kunci API."""
+    kunci = _kunci_api("kunci-core.txt", "CORE_API_KEY")
+    if not kunci:
+        return []
+    q = ('doi:"%s"' % doi) if doi else ('title:"%s"' % (judul or "")[:150])
+    url = "https://api.core.ac.uk/v3/search/works?q=%s&limit=3" % urllib.parse.quote(q)
+    out = []
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + kunci,
+                                                   "User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=TIMEOUT + 10, context=CTX) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore") or "{}")
+    except Exception:
+        return []
+    for w in (d.get("results") or []):
+        isi = (w.get("fullText") or "").strip()
+        if len(isi) >= 2000:
+            out.append({"url": "https://core.ac.uk/works/%s" % (w.get("id") or ""),
+                        "isi": isi})
+        for u in ([w.get("downloadUrl")] + list(w.get("sourceFulltextUrls") or [])):
+            if u and str(u).startswith("http"):
+                out.append({"url": str(u), "isi": ""})
+    return out
+
+
+def _openaire_url(doi):
+    """Salinan artikel di repositori kampus (lewat OpenAIRE). Tanpa kunci API."""
+    if not doi:
+        return []
+    url = ("https://api.openaire.eu/search/publications?doi=%s&format=json&size=1"
+           % urllib.parse.quote(doi))
+    d = _json(url)
+    hasil = (((d.get("response") or {}).get("results") or {}).get("result") or [])
+    if isinstance(hasil, dict):
+        hasil = [hasil]
+    out = []
+    for it in hasil[:1]:
+        r = (((it.get("metadata") or {}).get("oaf:entity") or {}).get("oaf:result") or {})
+        ch = r.get("children") or {}
+        inst = ch.get("instance") if isinstance(ch, dict) else None
+        if isinstance(inst, dict):
+            inst = [inst]
+        for ins in (inst or []):
+            if not isinstance(ins, dict):
+                continue
+            ar = (ins.get("accessright") or {})
+            if isinstance(ar, dict) and ar.get("@classid") == "CLOSED":
+                continue
+            wr = ins.get("webresource")
+            wr = [wr] if isinstance(wr, dict) else list(wr or [])
+            for w in wr:
+                if isinstance(w, str):
+                    u = w
+                elif isinstance(w, dict):
+                    u = w.get("@url") or w.get("url") or ""
+                    if isinstance(u, dict):
+                        u = u.get("$") or ""
+                else:
+                    u = ""
+                u = str(u).strip()
+                if u.startswith("http") and u not in out:
+                    out.append(u)
+    return out
+
+
 def kandidat_tambahan(judul, doi):
     """Cari URL PDF / halaman artikel lewat Unpaywall, Semantic Scholar, arXiv."""
     kunci = (doi or "") + "|" + (judul or "")[:120]
@@ -208,7 +291,7 @@ def kandidat_tambahan(judul, doi):
     d = _baca(path)
     if isinstance(d, dict):
         return d
-    hasil = {"pdf": [], "halaman": []}
+    hasil = {"pdf": [], "halaman": [], "teks": []}
 
     def tambah(jenis, u):
         if u and str(u).startswith("http") and u not in hasil[jenis]:
@@ -229,6 +312,14 @@ def kandidat_tambahan(judul, doi):
             tambah("pdf", "https://arxiv.org/pdf/%s" % ax)
     if "10.48550/arxiv." in (doi or "").lower():
         tambah("pdf", "https://arxiv.org/pdf/%s" % doi.lower().split("arxiv.", 1)[1])
+    for u in _openaire_url(doi):
+        tambah("pdf" if u.lower().endswith(".pdf") else "halaman", u)
+    for t in _core_cari(doi, judul):
+        if t.get("isi"):
+            if t["url"] not in [x["url"] for x in hasil["teks"]]:
+                hasil["teks"].append(t)
+        else:
+            tambah("pdf" if t["url"].lower().endswith(".pdf") else "halaman", t["url"])
     _tulis(path, hasil)
     return hasil
 
@@ -275,6 +366,9 @@ def teks_dari_halaman(url):
     _tulis(path, hasil)
     return hasil
 
+
+TANDA_ISI = ("metode", "method", "hasil", "result", "kesimpulan", "conclusion",
+             "pembahasan", "discussion", "analisis", "analysis")
 
 RE_PUSTAKA = re.compile(
     r"\n\s*(?:daftar\s+pustaka|daftar\s+referensi|referensi|rujukan|references|bibliography)\b",
@@ -353,6 +447,10 @@ def tetapkan(row, kata, frasa, min_isi=2000, dalam=False):
     """
     daftar = list(row.get("_pdf") or [])
     if dalam:
+        for t in (row.get("_teks_langsung") or []):
+            isi = buang_pustaka(t.get("isi") or "")
+            if len(isi) >= min_isi:
+                return nilai_teks(isi, kata, frasa), "Isi Penuh (CORE)", t.get("url") or ""
         daftar += [u for u in (row.get("_pdf2") or []) if u not in daftar]
     for u in (daftar if dalam else daftar[:3]):
         teks = teks_dari_pdf(u)
@@ -365,6 +463,7 @@ def tetapkan(row, kata, frasa, min_isi=2000, dalam=False):
         if len(bab) >= 400:
             return nilai_teks(bab, kata, frasa), "Bab Hasil", u
     halaman_dipakai = ""
+    cadangan = None           # teks halaman (abstrak + daftar pustaka) untuk cadangan
     if dalam:
         for hal in (row.get("_halaman") or [])[:3]:
             halaman_dipakai = halaman_dipakai or hal
@@ -378,10 +477,18 @@ def tetapkan(row, kata, frasa, min_isi=2000, dalam=False):
                     bab = ambil_bab_hasil(isi)
                     if len(bab) >= 400:
                         return nilai_teks(bab, kata, frasa), "Bab Hasil", d["pdf"]
-            if len(d.get("teks") or "") >= 4000:
-                isi = buang_pustaka(d["teks"])
-                return (nilai_teks(isi, kata, frasa), "Isi Penuh (HTML)", hal)
+            teks_hal = d.get("teks") or ""
+            if len(teks_hal) >= 4000:
+                isi = buang_pustaka(teks_hal)
+                tanda = sum(1 for k in TANDA_ISI if k in isi.lower())
+                # halaman benar-benar memuat isi artikel (bukan cuma abstrak)
+                if tanda >= 3 and len(isi) >= 6000:
+                    return nilai_teks(isi, kata, frasa), "Isi Penuh (HTML)", hal
+                if not cadangan or len(isi) > len(cadangan[0]):
+                    cadangan = (isi, hal)
     abstrak = row.get("_abstrak") or ""
+    if cadangan and len(cadangan[0]) > len(abstrak):
+        return nilai_teks(cadangan[0], kata, frasa), "Abstrak (halaman)", cadangan[1]
     if len(abstrak) >= 100:
         dasar = "Tak Ada Teks Penuh" if dalam else "Abstrak"
         return nilai_teks(abstrak, kata, frasa), dasar, halaman_dipakai
@@ -450,7 +557,9 @@ def tulis_baris(ws, r0, rows):
 
 
 WARNA_DASAR = {"Isi Penuh": "C6EFCE", "Isi Penuh (HTML)": "C6EFCE",
+               "Isi Penuh (CORE)": "C6EFCE",
                "Bab Hasil": "D9EAD3", "Abstrak": "FFF2CC",
+               "Abstrak (halaman)": "FFF2CC",
                "Judul+Topik": "EDEDED", "Tak Ada Teks Penuh": "F8CBAD"}
 
 
@@ -529,6 +638,11 @@ def main():
                 for d, t in zip(teratas, tamb):
                     d["_pdf2"] = t.get("pdf") or []
                     d["_halaman"] = t.get("halaman") or []
+                    d["_teks_langsung"] = t.get("teks") or []
+                if not _kunci_api("kunci-core.txt", "CORE_API_KEY"):
+                    print("    (jalur CORE dilewati: kunci API belum ada - "
+                          "daftar gratis di https://core.ac.uk/services/api -> "
+                          "simpan ke kunci-core.txt)")
         with cf.ThreadPoolExecutor(max_workers=6) as ex:
             hasil = list(ex.map(lambda d: tetapkan(d, kata, frasa, a.min_isi,
                                                    d.get("_dalam", False)), data))
