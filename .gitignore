@@ -11,3 +11,6 @@ __pycache__/
 # Hasil pencarian (file Excel)
 *.xlsx
 *.xls
+
+# Email pribadi untuk Unpaywall -- jangan diunggah
+email-unpaywall.txt
