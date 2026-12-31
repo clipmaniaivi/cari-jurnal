@@ -145,6 +145,107 @@ def teks_dari_pdf(url):
     return teks
 
 
+# ---------------------------------------------------- jalur tambahan (artikel teratas)
+def _email():
+    """Email untuk Unpaywall (wajib diisi); berkas email-unpaywall.txt atau env."""
+    e = os.environ.get("UNPAYWALL_EMAIL", "").strip()
+    if not e:
+        p = os.path.abspath(os.path.join(HERE, "..", "email-unpaywall.txt"))
+        try:
+            if os.path.exists(p):
+                for baris in open(p, encoding="utf-8"):
+                    baris = baris.strip()
+                    if baris and not baris.startswith("#"):
+                        e = baris
+                        break
+        except Exception:
+            e = ""
+    return e or getattr(S, "MAILTO", "pengguna@example.com")
+
+
+def _json(url):
+    try:
+        teks = S.get(url, tries=1)
+        return json.loads(teks) if teks else {}
+    except Exception:
+        return {}
+
+
+def kandidat_tambahan(judul, doi):
+    """Cari URL PDF / halaman artikel lewat Unpaywall, Semantic Scholar, arXiv."""
+    kunci = (doi or "") + "|" + (judul or "")[:120]
+    path = os.path.join(CACHE, "lanjut-%s.json" % _fname(kunci))
+    d = _baca(path)
+    if isinstance(d, dict):
+        return d
+    hasil = {"pdf": [], "halaman": []}
+
+    def tambah(jenis, u):
+        if u and str(u).startswith("http") and u not in hasil[jenis]:
+            hasil[jenis].append(u)
+
+    if doi:
+        d = _json("https://api.unpaywall.org/v2/%s?email=%s" % (
+            urllib.parse.quote(doi, safe=""), urllib.parse.quote(_email())))
+        for loc in [d.get("best_oa_location") or {}] + list(d.get("oa_locations") or []):
+            if isinstance(loc, dict):
+                tambah("pdf", loc.get("url_for_pdf"))
+                tambah("halaman", loc.get("url_for_landing_page"))
+        d = _json("https://api.semanticscholar.org/graph/v1/paper/DOI:%s"
+                  "?fields=openAccessPdf,externalIds" % urllib.parse.quote(doi, safe=""))
+        tambah("pdf", (d.get("openAccessPdf") or {}).get("url"))
+        ax = (d.get("externalIds") or {}).get("ArXiv")
+        if ax:
+            tambah("pdf", "https://arxiv.org/pdf/%s" % ax)
+    if "10.48550/arxiv." in (doi or "").lower():
+        tambah("pdf", "https://arxiv.org/pdf/%s" % doi.lower().split("arxiv.", 1)[1])
+    _tulis(path, hasil)
+    return hasil
+
+
+def _html_ke_teks(h):
+    h = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", h)
+    h = re.sub(r"(?is)<br\s*/?>|</p>|</div>|</li>|</tr>|</h\d>", "\n", h)
+    h = re.sub(r"(?s)<[^>]+>", " ", h)
+    h = h.replace("&nbsp;", " ").replace("&amp;", "&").replace("&#39;", "'")
+    return re.sub(r"[ \t]+", " ", h)
+
+
+def teks_dari_halaman(url):
+    """Buka halaman artikel: cari tautan PDF-nya + ambil teks HTML-nya."""
+    path = os.path.join(CACHE, "hal-%s.json" % _fname(url))
+    d = _baca(path)
+    if isinstance(d, dict):
+        return d
+    hasil = {"pdf": "", "teks": ""}
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                                  "Accept": "text/html,*/*"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=CTX) as r:
+            raw = r.read(3 * 1024 * 1024)
+        h = raw.decode("utf-8", "ignore")
+        pola = [r'(?is)<meta[^>]+name=["\']citation_pdf_url["\'][^>]*'
+                r'content=["\']([^"\']+)',
+                r'(?is)<meta[^>]+content=["\']([^"\']+)["\'][^>]*'
+                r'name=["\']citation_pdf_url']
+        for p in pola:
+            m = re.search(p, h)
+            if m:
+                hasil["pdf"] = urllib.parse.urljoin(url, m.group(1))
+                break
+        if not hasil["pdf"]:
+            for mm in re.finditer(r'(?is)href=["\']([^"\']+)["\']', h):
+                u = urllib.parse.urljoin(url, mm.group(1))
+                if re.search(r"\.pdf(\?|$)", u, re.I) or "/pdf/" in u.lower():
+                    hasil["pdf"] = u
+                    break
+        hasil["teks"] = _html_ke_teks(h)
+    except Exception:
+        pass
+    _tulis(path, hasil)
+    return hasil
+
+
 RE_PUSTAKA = re.compile(
     r"\n\s*(?:daftar\s+pustaka|daftar\s+referensi|referensi|rujukan|references|bibliography)\b",
     re.I)
@@ -214,23 +315,49 @@ def nilai_teks(teks, kata, frasa):
     return int(round(100 * (0.75 * cakupan + 0.25 * kena_frasa)))
 
 
-def tetapkan(row, kata, frasa, min_isi=2000):
-    """Jalankan alur berjenjang 4 -> 3 -> 2 -> 1; kembalikan (skor, dasar penilaian)."""
-    for u in (row.get("_pdf") or [])[:3]:
+def tetapkan(row, kata, frasa, min_isi=2000, dalam=False):
+    """Alur berjenjang 4 -> 3 -> 2 -> 1. Kembalikan (skor, dasar, url teks yang dipakai).
+
+    dalam=True (artikel teratas): semua jalur dicoba - OpenAlex, Unpaywall,
+    Semantic Scholar, arXiv, lalu halaman artikel (cari tautan PDF / teks HTML).
+    """
+    daftar = list(row.get("_pdf") or [])
+    if dalam:
+        daftar += [u for u in (row.get("_pdf2") or []) if u not in daftar]
+    for u in (daftar if dalam else daftar[:3]):
         teks = teks_dari_pdf(u)
         if not teks:
             continue
         isi = buang_pustaka(teks)
         if len(isi) >= min_isi:
-            return nilai_teks(isi, kata, frasa), "Isi Penuh"
+            return nilai_teks(isi, kata, frasa), "Isi Penuh", u
         bab = ambil_bab_hasil(isi)
         if len(bab) >= 400:
-            return nilai_teks(bab, kata, frasa), "Bab Hasil"
+            return nilai_teks(bab, kata, frasa), "Bab Hasil", u
+    halaman_dipakai = ""
+    if dalam:
+        for hal in (row.get("_halaman") or [])[:3]:
+            halaman_dipakai = halaman_dipakai or hal
+            d = teks_dari_halaman(hal)
+            if d.get("pdf"):
+                teks = teks_dari_pdf(d["pdf"])
+                if teks:
+                    isi = buang_pustaka(teks)
+                    if len(isi) >= min_isi:
+                        return nilai_teks(isi, kata, frasa), "Isi Penuh", d["pdf"]
+                    bab = ambil_bab_hasil(isi)
+                    if len(bab) >= 400:
+                        return nilai_teks(bab, kata, frasa), "Bab Hasil", d["pdf"]
+            if len(d.get("teks") or "") >= 4000:
+                isi = buang_pustaka(d["teks"])
+                return (nilai_teks(isi, kata, frasa), "Isi Penuh (HTML)", hal)
     abstrak = row.get("_abstrak") or ""
     if len(abstrak) >= 100:
-        return nilai_teks(abstrak, kata, frasa), "Abstrak"
+        dasar = "Tak Ada Teks Penuh" if dalam else "Abstrak"
+        return nilai_teks(abstrak, kata, frasa), dasar, halaman_dipakai
     ringkas = (row.get("Judul") or "") + " " + " ".join(row.get("_istilah") or [])
-    return nilai_teks(ringkas, kata, frasa), "Judul+Topik"
+    dasar = "Tak Ada Teks Penuh" if dalam else "Judul+Topik"
+    return nilai_teks(ringkas, kata, frasa), dasar, halaman_dipakai
 
 
 # ------------------------------------------------------------------ Excel
@@ -292,8 +419,9 @@ def tulis_baris(ws, r0, rows):
                                        horizontal=data.get("h") or "general")
 
 
-WARNA_DASAR = {"Isi Penuh": "C6EFCE", "Bab Hasil": "D9EAD3",
-               "Abstrak": "FFF2CC", "Judul+Topik": "EDEDED"}
+WARNA_DASAR = {"Isi Penuh": "C6EFCE", "Isi Penuh (HTML)": "C6EFCE",
+               "Bab Hasil": "D9EAD3", "Abstrak": "FFF2CC",
+               "Judul+Topik": "EDEDED", "Tak Ada Teks Penuh": "F8CBAD"}
 
 
 def main():
@@ -309,6 +437,9 @@ def main():
     ap.add_argument("--tanpa-pdf", action="store_true", help="jangan unduh PDF (hanya abstrak)")
     ap.add_argument("--min-isi", type=int, default=2000,
                     help="panjang teks minimum supaya dianggap 'Isi Penuh' (bawaan 2000)")
+    ap.add_argument("--atas", type=int, default=5,
+                    help="N artikel teratas tiap lembar dicari teks penuhnya lewat "
+                         "semua jalur (Unpaywall/S2/arXiv/halaman). 0 = matikan")
     a = ap.parse_args()
     if not a.tema_id and not a.tema_en:
         ap.error("isi --tema-id atau --tema-en")
@@ -336,6 +467,8 @@ def main():
                 if "DOI" in kolom else "",
                 "abstrak_excel": (ws.cell(row=r, column=kolom["Abstrak"]).value or "")
                 if "Abstrak" in kolom else "",
+                "Tautan": (ws.cell(row=r, column=kolom["Tautan"]).value or "")
+                if "Tautan" in kolom else "",
             })
         print("\nLembar '%s': menilai %d artikel ..." % (ws.title, len(data)))
         if a.tanpa_pdf:
@@ -343,35 +476,58 @@ def main():
         else:
             with cf.ThreadPoolExecutor(max_workers=6) as ex:
                 metas = list(ex.map(lambda d: meta_artikel(d["Judul"], d["DOI"]), data))
-        for d, m in zip(data, metas):
+        for i, (d, m) in enumerate(zip(data, metas)):
             d["_pdf"] = m.get("pdf") or []
             d["_istilah"] = m.get("istilah") or []
             d["_abstrak"] = m.get("abstrak") or d["abstrak_excel"] or ""
+            d["_dalam"] = (not a.tanpa_pdf) and i < max(0, a.atas)
+        if a.atas and not a.tanpa_pdf:
+            teratas = [d for d in data if d["_dalam"]]
+            if teratas:
+                print("    %d artikel teratas: teks penuh dicari lewat jalur tambahan "
+                      "(Unpaywall, Semantic Scholar, arXiv, halaman artikel) ..." % len(teratas))
+                with cf.ThreadPoolExecutor(max_workers=4) as ex:
+                    tamb = list(ex.map(lambda d: kandidat_tambahan(d["Judul"], d["DOI"]),
+                                       teratas))
+                for d, t in zip(teratas, tamb):
+                    d["_pdf2"] = t.get("pdf") or []
+                    d["_halaman"] = t.get("halaman") or []
         with cf.ThreadPoolExecutor(max_workers=6) as ex:
-            hasil = list(ex.map(lambda d: tetapkan(d, kata, frasa, a.min_isi), data))
+            hasil = list(ex.map(lambda d: tetapkan(d, kata, frasa, a.min_isi,
+                                                   d.get("_dalam", False)), data))
 
         c_skor = (kolom.get("Skor Isi (%)") or ncol + 1)
         c_dasar = (kolom.get("Dasar Penilaian") or c_skor + 1)
-        for c, nama in ((c_skor, "Skor Isi (%)"), (c_dasar, "Dasar Penilaian")):
+        c_teks = (kolom.get("Link Teks Penuh") or c_dasar + 1)
+        for c, nama in ((c_skor, "Skor Isi (%)"), (c_dasar, "Dasar Penilaian"),
+                        (c_teks, "Link Teks Penuh")):
             cell = ws.cell(row=r0, column=c, value=nama)
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="1F4E79")
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         hitung = {}
-        for d, (skor, dasar) in zip(data, hasil):
+        for d, (skor, dasar, sumber) in zip(data, hasil):
+            if not sumber and dasar == "Tak Ada Teks Penuh":
+                sumber = d.get("Tautan") or ""
             c1 = ws.cell(row=d["r"], column=c_skor, value=skor)
             c1.alignment = Alignment(horizontal="center", vertical="top")
             c2 = ws.cell(row=d["r"], column=c_dasar, value=dasar)
             c2.alignment = Alignment(horizontal="center", vertical="top")
             c2.fill = PatternFill("solid", fgColor=WARNA_DASAR.get(dasar, "EDEDED"))
+            c3 = ws.cell(row=d["r"], column=c_teks, value=sumber or "")
+            c3.alignment = Alignment(vertical="top", wrap_text=True)
+            if sumber:
+                c3.hyperlink = sumber
+                c3.font = Font(color="0563C1", underline="single")
             hitung[dasar] = hitung.get(dasar, 0) + 1
         ws.column_dimensions[get_column_letter(c_skor)].width = 12
-        ws.column_dimensions[get_column_letter(c_dasar)].width = 16
+        ws.column_dimensions[get_column_letter(c_dasar)].width = 18
+        ws.column_dimensions[get_column_letter(c_teks)].width = 45
         for k, v in sorted(hitung.items()):
             print("    %-12s : %d" % (k, v))
 
         if a.urut and len(data) > 1:
-            ncol2 = max(ncol, c_dasar)
+            ncol2 = max(ncol, c_teks)
             semua = ambil_baris(ws, r0, ncol2, baris)
             pasangan = sorted(zip(semua, hasil), key=lambda x: -x[1][0])
             tulis_baris(ws, r0, [p[0] for p in pasangan])
@@ -386,6 +542,8 @@ def main():
     print("\nSelesai. File: %s" % tujuan)
     print("Cara baca 'Dasar Penilaian': Isi Penuh (paling dipercaya) > Bab Hasil >"
           " Abstrak > Judul+Topik (paling lemah).")
+    print("'Tak Ada Teks Penuh' = artikel teratas yang tidak punya versi terbuka;"
+          " skornya dari abstrak, link halaman ada di kolom 'Link Teks Penuh'.")
 
 
 if __name__ == "__main__":

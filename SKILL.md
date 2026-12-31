@@ -198,6 +198,8 @@ PYTHONIOENCODING=utf-8 python "C:/Users/IdeaPad/.free-pi/agent/skills/cari-jurna
 - `--keluaran` : file tujuan (bawaan: menimpa file `--file`).
 - `--maks` : batasi jumlah baris yang dinilai per lembar (untuk uji cepat, mis. 6).
 - `--urut` : urutkan ulang tiap lembar memakai Skor Isi.
+- `--atas N` : **N artikel teratas tiap lembar dicari teks penuhnya lewat semua jalur**
+  (bawaan **5**; `0` = matikan). Pakai ini supaya artikel paling relevan hampir pasti dapat isi penuh.
 
 Berjenjang, berhenti di tahap pertama yang berhasil:
 
@@ -208,8 +210,32 @@ Berjenjang, berhenti di tahap pertama yang berhasil:
 | 2 | `Abstrak` | abstrak utuh dari OpenAlex (cadangan: kolom Abstrak di Excel) |
 | 1 | `Judul+Topik` | judul + topik & kata kunci OpenAlex |
 
-Yang ditambahkan ke Excel: 2 kolom di kanan — **Skor Isi (%)** dan **Dasar Penilaian**
-(warna: hijau = Isi Penuh, kuning = Abstrak, abu = Judul+Topik).
+Yang ditambahkan ke Excel: 3 kolom di kanan — **Skor Isi (%)**, **Dasar Penilaian**,
+dan **Link Teks Penuh** (URL teks yang benar-benar dipakai; bisa diklik untuk memeriksa).
+Warna *Dasar Penilaian*: hijau = `Isi Penuh` / `Isi Penuh (HTML)`, hijau muda = `Bab Hasil`,
+kuning = `Abstrak`, abu = `Judul+Topik`, **oranye = `Tak Ada Teks Penuh`**.
+
+### N artikel teratas: jalur PDF berlapis (`--atas`, bawaan 5)
+
+Untuk N baris paling atas tiap lembar (Nasional & Internasional), pencarian teks penuh
+menempuh **semua jalur** (bukan cuma OpenAlex):
+
+| Jalur | Sumber |
+|---|---|
+| 1 | OpenAlex `best_oa_location` + semua `locations` |
+| 2 | **Unpaywall** `api.unpaywall.org` (butuh email di `email-unpaywall.txt`) |
+| 3 | **Semantic Scholar** `openAccessPdf` (+ arXiv dari `externalIds`) |
+| 4 | arXiv langsung dari DOI `10.48550/arXiv...` |
+| 5 | Buka halaman artikel → cari `<meta name="citation_pdf_url">` / tautan `.pdf` |
+| 6 | Teks **HTML** halaman artikel (kalau jurnalnya tanpa PDF) → `Isi Penuh (HTML)` |
+
+Kalau setelah semua jalur tetap tidak ada versi terbuka, baris itu ditandai
+**`Tak Ada Teks Penuh`** (skornya dari abstrak) dan kolom *Link Teks Penuh* diisi
+halaman artikelnya supaya bisa dibuka / diunduh manual.
+
+Berkas `email-unpaywall.txt` (satu baris email, sudah dibuat) dipakai Unpaywall;
+boleh juga lewat env `UNPAYWALL_EMAIL`. Tanpa email yang sah, Unpaywall menolak (422)
+dan jalur itu dilewati - jalur lain tetap jalan.
 
 Catatan penting:
 
@@ -229,6 +255,9 @@ Catatan penting:
 
 ## Catatan teknis
 
+- Penilai isi: `scripts/nilai_isi.py` (`--atas` = jalur PDF berlapis untuk artikel teratas,
+  cache di `skills/cari-jurnal/cache-teks/`: `meta-*.json`, `lanjut-*.json`, `hal-*.json`,
+  `pdf-*.json` - semua boleh dihapus, dibuat ulang otomatis).
 - Modul sumber: `scripts/sumber.py` (satu fungsi per database); mesin utama: `scripts/cari_jurnal.py`.
 - OpenAlex: `search=` (judul+abstrak+isi) + `filter=publication_year:A-B`, lalu perluasan
   `related_works` dari 3 hasil teratas → inilah yang memunculkan artikel "berkaitan".
